@@ -15,6 +15,7 @@ import {
 import { LinkedAbortController } from 'linked-abort-controller';
 import {
   action,
+  autorun,
   computed,
   isObservable,
   makeAutoObservable,
@@ -6452,6 +6453,68 @@ describe('result properties as computeds', () => {
       expect(seen.at(-1)).toBe(2);
     } finally {
       dispose();
+      queryClient.clear();
+    }
+  });
+
+  it('does not start a lazy query when its data is read untracked', async () => {
+    const queryClient = new QueryClient();
+    const query = new QueryMock(
+      {
+        queryKey: ['computed-lazy-untracked'],
+        queryFn: () => 1,
+        lazy: true,
+      },
+      queryClient,
+    );
+    const dispose = autorun(() => {
+      untracked(() => query.data);
+    });
+    try {
+      expect(query.spies.queryFn).not.toHaveBeenCalled();
+
+      await when(() => query.isSuccess, { timeout: 1000 });
+      expect(query.spies.queryFn).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      query.destroy();
+      queryClient.clear();
+    }
+  });
+
+  it('does not rerun a cached data derivation when lazy options read another result property', () => {
+    const queryClient = new QueryClient();
+    const queryKey = ['computed-lazy-cached-options'];
+    const cached = ['o1'];
+    queryClient.setQueryData(queryKey, cached);
+    const query = new QueryMock(
+      {
+        queryKey,
+        queryFn: () => ['o2'],
+        lazy: true,
+        staleTime: Infinity,
+        options: (q) => {
+          void q.isSuccess;
+          return { enabled: false };
+        },
+      },
+      queryClient,
+    );
+    let runs = 0;
+    const ids = computed(() => {
+      runs++;
+      return query.data?.map((id) => id.toUpperCase());
+    });
+    const effect = vi.fn();
+    const dispose = reaction(() => ids.get(), effect);
+    try {
+      expect(runs).toBe(1);
+      expect(effect).not.toHaveBeenCalled();
+      expect(query.data).toBe(cached);
+      expect(query.spies.queryFn).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      query.destroy();
       queryClient.clear();
     }
   });

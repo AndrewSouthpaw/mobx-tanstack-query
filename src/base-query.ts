@@ -8,10 +8,12 @@ import {
   type Updater,
 } from '@tanstack/query-core';
 import {
+  _isComputingDerivation,
   computed,
   type IComputedValue,
   reaction,
   runInAction,
+  untracked,
   when,
 } from 'mobx';
 import * as annotation from 'yummies/mobx';
@@ -198,24 +200,26 @@ export abstract class BaseQuery<
       if (params.preserveExistingProperties && this[property as keyof this]) {
         return;
       }
-      const read = () => this.result[property as keyof TResult];
+      const key = property as keyof TResult;
       let derived: IComputedValue<TResult[keyof TResult]> | undefined;
       let evaluating = false;
       Object.defineProperty(this, property, {
         get: () => {
-          // A computed would go stale when MobX doesn't track `_result` or after destroy. A lazy
-          // query subscribes inside its first read and runs `options`, which can read it again.
+          // Untracked reads must not observe `_result` and start a lazy query.
+          // Also bypass the computed for non-observable or destroyed results,
+          // and for reentrant reads during lazy startup.
           if (
             !resultAnnotation ||
+            !_isComputingDerivation() ||
             this.abortController.signal.aborted ||
             evaluating
           ) {
-            return read();
+            return this.result[key];
           }
           derived ??= computed(() => {
             evaluating = true;
             try {
-              return read();
+              return this.result[key];
             } finally {
               evaluating = false;
             }
@@ -235,7 +239,11 @@ export abstract class BaseQuery<
         onStart: () => {
           if (!this._observerSubscription) {
             if (params.getAllDynamicOptions) {
-              this.update(params.getAllDynamicOptions() as TUpdateOptions);
+              // The options reaction below owns these dependencies, not the result field
+              // whose first read triggered this subscription.
+              this.update(
+                untracked(params.getAllDynamicOptions) as TUpdateOptions,
+              );
             }
             this._observerSubscription = this.queryObserver.subscribe(
               this.updateResult,
